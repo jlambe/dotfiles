@@ -1,0 +1,32 @@
+# Local MySQL 8.4 (DBngin), datadir on the Mako pool (Mako/<AREA>/db/instance, see mako.local.conf)
+#
+# Tuned for bulk imports, sized for this Mac (16 GB RAM, external SSD over USB, Homebrew MySQL also running).
+#
+# ⚠ REBUILDABLE LOCAL CLONE ONLY: flush_log_at_trx_commit=0 + doublewrite=DETECT_ONLY trade
+#   crash safety for import speed. Never copy this to a server whose data you can't re-pull.
+#
+# Port, socket and datadir are set in DBngin's server settings, not here.
+
+[mysqld]
+bind-address                   = 127.0.0.1
+# Homebrew MySQL already owns the X Protocol port 33060; Laravel doesn't use it
+mysqlx                         = OFF
+
+# Memory: same 4G as ~/.my.cnf (MySQL reads that file too), so the two always agree.
+# ZFS caches only metadata for this dataset, so the buffer pool is the data cache.
+innodb_buffer_pool_size        = 4G
+
+# Bulk-import speed
+innodb_redo_log_capacity       = 4G
+innodb_flush_log_at_trx_commit = 0
+innodb_doublewrite             = DETECT_ONLY
+innodb_flush_neighbors         = 0
+innodb_flush_method            = fsync
+innodb_io_capacity             = 2000
+innodb_io_capacity_max         = 6000
+max_allowed_packet             = 1G
+
+# No binary log on a local clone (use skip-log-bin, NOT log_bin=OFF)
+skip-log-bin
+gtid_mode                      = OFF
+enforce_gtid_consistency       = OFF

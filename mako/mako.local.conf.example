@@ -1,0 +1,10 @@
+# Copy to mako.local.conf (gitignored) and fill in. Read (never sourced) by mako.sh,
+# rebuild-mako.sh and setup-datasets.sh. Then run `sudo ./mako.sh install` so the
+# installed mako gets its own root-owned copy in /usr/local/etc/mako.conf.
+
+# The external drive that holds the Mako pool: its name in /var/run/disk/by-serial/
+# (ls /var/run/disk/by-serial/, and use the entry without a :N partition suffix).
+DRIVE=
+
+# Name of the dataset under Mako that holds the MySQL area (Mako/<AREA>/db/instance, ...).
+AREA=

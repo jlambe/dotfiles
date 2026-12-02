@@ -13,3 +13,6 @@
 /tmux/.local/state/
 /tmux/.local/bin/claude
 /emacs/.emacs.d/debug-adapters/
+
+# machine-specific (external drive ID, dataset name), see mako/mako.local.conf.example
+/mako/mako.local.conf

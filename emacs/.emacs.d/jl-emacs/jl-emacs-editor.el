@@ -140,6 +140,19 @@
   :hook
   (magit-post-refresh . diff-hl-magit-post-refresh))
 
+;; Add Pulsar package - Help me highlight current line to better visualize
+;; where the cursor/mark is.
+(use-package pulsar
+  :ensure t
+  :init
+  (pulsar-global-mode 1)
+  :hook
+   (next-error . pulsar-pulse-line)
+   (minibuffer-setup . pulsar-pulse-line)
+   (xref-after-jump . pulsar-pulse-line)
+   (xref-after-return . pulsar-pulse-line)
+   (xref-after-update . pulsar-pulse-line))
+
 ;; Vterm
 (use-package vterm
   :ensure t)

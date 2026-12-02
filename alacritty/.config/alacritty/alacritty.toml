@@ -15,6 +15,7 @@ size = 13
 bindings = [
     { key = "+", mods = "Command|Shift", action = "IncreaseFontSize" },
     { key = "-", mods = "Command", action = "DecreaseFontSize" },
-    { key = "Key6", mods = "Control", chars = "\u001e"}
+    { key = "Key6", mods = "Control", chars = "\u001e" },
+    { key = "Return", mods = "Shift", chars = "\u001B\r" }  
 ]
 

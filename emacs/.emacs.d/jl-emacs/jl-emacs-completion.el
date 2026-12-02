@@ -15,6 +15,9 @@
   :demand t
   :config
   (setq completion-preview-minimum-symbol-length 2)
+  (setq completion-preview-completion-styles '((eglot (styles orderless))
+                                               (eglot-capf (styles orderless)))
+)
   (global-completion-preview-mode 1))
 
 (use-package minibuffer
