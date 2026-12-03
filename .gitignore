@@ -16,3 +16,6 @@
 
 # machine-specific (external drive ID, dataset name), see mako/mako.local.conf.example
 /mako/mako.local.conf
+
+# Claude Code settings: kept locally only (stowed into ~/.claude), never tracked
+/claude/
