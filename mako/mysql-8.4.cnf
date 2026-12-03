@@ -6,6 +6,16 @@
 #   crash safety for import speed. Never copy this to a server whose data you can't re-pull.
 #
 # Port, socket and datadir are set in DBngin's server settings, not here.
+#
+# Time zone (America/New_York, same as config/app.php and the DB connections) is
+# persisted in the datadir (mysqld-auto.cnf), NOT here: a named zone in this file
+# stops a fresh datadir from starting, since it has no time zone tables yet.
+# After DBngin initializes a new datadir, run once (asks for the root password):
+#   BIN=/Users/Shared/DBngin/mysql/8.4.7_arm64/bin
+#   $BIN/mysql_tzinfo_to_sql /usr/share/zoneinfo/ 2>/dev/null | $BIN/mysql -uroot -p -h127.0.0.1 -P3310 mysql
+#   $BIN/mysql -uroot -p -h127.0.0.1 -P3310 -e "SET PERSIST time_zone = 'America/New_York'"
+# Laravel runs SET time_zone = 'America/New_York' on every connection, which fails
+# without the time zone tables.
 
 [mysqld]
 bind-address                   = 127.0.0.1

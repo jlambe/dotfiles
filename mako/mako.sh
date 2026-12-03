@@ -1,5 +1,6 @@
 #!/bin/bash
-# mako — safely attach / detach the "Mako" ZFS pool (on an external drive) on macOS.
+# mako — safely attach / detach the "Mako" ZFS pool (on an external drive) on macOS, and
+# snapshot / roll back the DBngin MySQL server whose datadir is on it (port 3310).
 #
 #   mako status            what's connected, imported, mounted and running   (no sudo)
 #   sudo mako attach       import + mount the pool after plugging the drive in
@@ -7,10 +8,23 @@
 #   sudo mako install      install as /usr/local/bin/mako + auto-attach on plug-in
 #   sudo mako uninstall    remove both (the pool and its data are not touched)
 #
+#   mako snapshot [NAME]        stop MySQL, snapshot ALL its databases, start it again
+#                               (NAME defaults to the date and time)
+#   mako rollback [NAME]        stop MySQL, put ALL its databases back as they were in
+#                               snapshot NAME (default: the newest one), start it again
+#   mako snapshots              list snapshots and the disk space each one holds
+#   mako snapshot-delete NAME   delete a snapshot
+#   (no sudo needed for these four)
+#
 #   attach --force   use `zpool import -f` (only if the pool says it wasn't exported
 #                    and you're sure no other computer is using the drive)
 #   detach --force   export even if apps (Finder windows, a Terminal cd'd into Mako)
 #                    still have files open. Never forces past a running mysqld.
+#   snapshot / rollback --force
+#                    stop MySQL even while a mysql/mysqldump/mydumper/myloader client
+#                    (an import, an open mysql session) is connected to it.
+#
+# Snapshots cover that MySQL server only: not other MySQL servers (:3306), Redis, or files.
 #
 # Auto-attach needs /usr/local/zfs/bin/zpool in System Settings > Privacy & Security >
 # Full Disk Access (one time; `install` opens both windows for you).
@@ -19,20 +33,21 @@
 # down cleanly. Always run `sudo mako detach` first (or eject Mako in Finder, which
 # refuses while MySQL has files open).
 #
-# The external drive's ID is kept out of git: put it in mako.local.conf next to this
-# script (see mako.local.conf.example). `install` copies it to /usr/local/etc/mako.conf,
-# which is where the installed mako reads it.
+# Machine-specific values are kept out of git: the external drive's ID (DRIVE) and the
+# dataset under Mako that holds the MySQL area (AREA) go in mako.local.conf next to this
+# script (see mako.local.conf.example). `install` copies them to /usr/local/etc/mako.conf,
+# which is where the installed mako reads them.
 set -u
 export PATH="/usr/local/zfs/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 POOL=Mako
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-LOCAL_CONF=$SCRIPT_DIR/mako.local.conf     # untracked: DRIVE=<the drive's name in /var/run/disk/by-serial/>
+LOCAL_CONF=$SCRIPT_DIR/mako.local.conf     # untracked: DRIVE=... and AREA=...
 CONF=/usr/local/etc/mako.conf              # root-owned copy written by `install`
-# DRIVE=... from a conf file. Read as data, never sourced: root runs this script.
-conf_drive() { [ -r "$1" ] && sed -n 's/^DRIVE=\([A-Za-z0-9._-]\{1,\}\)[[:space:]]*$/\1/p' "$1" | head -1; }
-DRIVE=$(conf_drive "$LOCAL_CONF")
-[ -n "$DRIVE" ] || DRIVE=$(conf_drive "$CONF")
+# conf_get KEY FILE: KEY's value in FILE. Read as data, never sourced: root runs this script.
+conf_get() { [ -r "$2" ] && sed -n "s/^$1=\([A-Za-z0-9._-]\{1,\}\)[[:space:]]*\$/\1/p" "$2" | head -1; }
+DRIVE=$(conf_get DRIVE "$LOCAL_CONF");   [ -n "$DRIVE" ]  || DRIVE=$(conf_get DRIVE "$CONF")
+AREA=$(conf_get AREA "$LOCAL_CONF");     [ -n "$AREA" ]   || AREA=$(conf_get AREA "$CONF")
 LINK=${DRIVE:+/var/run/disk/by-serial/$DRIVE}  # created by OpenZFS's InvariantDisks on plug-in
 MARKER=/var/run/mako.detached              # set by detach so auto-attach leaves the drive alone
 INSTALL_PATH=/usr/local/bin/mako
@@ -49,6 +64,10 @@ DBNGIN_MYSQLD=com.tinyapp.DBngin.mysqld-   # launchd label prefix DBngin uses fo
 STOP_TIMEOUT=600                           # DBngin gives mysqld 10 min to shut down; so do we
 # macOS background services that may hold files on a volume but let go on a forced unmount
 SYSTEM_PROCS='^(mds|mds_stores|mdworker|mdworker_shared|mdsync|fseventsd|revisiond)$'
+DB_DS=${AREA:+$POOL/$AREA/db/instance}    # the whole datadir of the DBngin MySQL server
+START_TIMEOUT=300                          # how long to wait for MySQL to accept connections again
+# clients that are probably mid-import or an open session: stopping MySQL would kill them
+DB_TOOLS='^(mysql|mysqldump|mysqlpump|mysqlimport|mysqlsh|mydumper|myloader) '
 
 say()  { echo "mako: $*"; }
 warn() { echo "mako: $*" >&2; }
@@ -57,6 +76,10 @@ need_root() { [ "$(id -u)" -eq 0 ] || die "this needs root: sudo mako $CMD"; }
 need_drive() {
   [ -n "$DRIVE" ] && return 0
   die "the external drive isn't set: put DRIVE=<its name in /var/run/disk/by-serial/> in $LOCAL_CONF, then: sudo mako install"
+}
+need_area() {
+  [ -n "$AREA" ] && return 0
+  die "AREA isn't set: put AREA=<dataset under $POOL> in $LOCAL_CONF (zfs list -d 1 $POOL), then: sudo mako install"
 }
 
 drive_present() { [ -L "$LINK" ] && [ -e "$LINK" ]; }
@@ -191,6 +214,13 @@ cmd_status() {
   else
     say "$POOL: not imported"
   fi
+  if pool_imported && [ -z "$AREA" ]; then
+    say "MySQL snapshots: unknown, AREA isn't set (put AREA=<dataset under $POOL> in $LOCAL_CONF)"
+  elif pool_imported; then
+    local snaps; snaps=$(db_snapshots)
+    if [ -n "$snaps" ]; then say "MySQL snapshots: $(echo "$snaps" | wc -l | tr -d ' '), newest '$(echo "$snaps" | tail -1)' (mako snapshots)"
+    else say "MySQL snapshots: none (mako snapshot NAME)"; fi
+  fi
   [ -e "$MARKER" ] && say "detached on purpose: auto-attach waits until the drive is unplugged and plugged back in"
   if [ -f "$PLIST" ] && [ -f "$IMPORT_PLIST" ]; then
     say "auto-attach on plug-in: installed (log: $LOG)"
@@ -306,9 +336,13 @@ cmd_install() {
   mkdir -p "$(dirname "$INSTALL_PATH")" "$(dirname "$CONF")"
   # root-owned: a root launchd job must never run a file your user account could edit
   [ "$src" = "$INSTALL_PATH" ] || install -m 755 -o root -g wheel "$src" "$INSTALL_PATH"
-  # the installed mako reads the serial from here, never from a file your account can edit
-  printf '# Written by mako install. External drive that holds %s (its name in /var/run/disk/by-serial/).\nDRIVE=%s\n' "$POOL" "$DRIVE" > "$CONF"
+  # the installed mako reads its settings from here, never from a file your account can edit
+  { printf '# Written by mako install (from mako.local.conf).\n'
+    printf '# External drive that holds %s (its name in /var/run/disk/by-serial/):\nDRIVE=%s\n' "$POOL" "$DRIVE"
+    printf '# Dataset under %s that holds the MySQL area:\nAREA=%s\n' "$POOL" "$AREA"
+  } > "$CONF"
   chown root:wheel "$CONF"; chmod 644 "$CONF"
+  [ -n "$AREA" ] || warn "AREA isn't set in $LOCAL_CONF: the snapshot commands won't work until it is"
   cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -361,23 +395,191 @@ cmd_uninstall() {
   say "removed auto-attach and $INSTALL_PATH (the pool and its data are untouched)"
 }
 
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+# ---------------------------------------------------------------------------------------
+# MySQL snapshots. The DBngin server keeps its whole datadir (every database, plus the
+# redo/undo logs that make them consistent) on $DB_DS, so one ZFS snapshot of that
+# dataset is an exact copy of the server. It is taken and restored with mysqld STOPPED:
+# rolling back under a live or still-flushing mysqld corrupts the datadir.
+
+db_mnt()       { zfs get -H -o value mountpoint "$DB_DS" 2>/dev/null; }
+db_pid()       { pgrep -f -- "--datadir=$(db_mnt)/" 2>/dev/null | head -1; }
+db_snapshots() { zfs list -H -t snapshot -o name -s creation "$DB_DS" 2>/dev/null | sed 's/.*@//'; }
+db_arg()       { ps -o args= -p "$1" 2>/dev/null | tr ' ' '\n' | sed -n "s/^--$2=//p" | head -1; }
+
+db_ready() {
+  need_area
+  pool_imported || die "$POOL is not imported (plug in the drive, or: sudo mako attach)"
+  zfs list -H "$DB_DS" >/dev/null 2>&1 || die "$DB_DS doesn't exist"
+}
+
+valid_name() {
+  case "$1" in
+    ''|-*|*[!A-Za-z0-9._:-]*) die "snapshot names may only use letters, digits and . _ : - (got '$1')" ;;
+  esac
+}
+
+# "command (pid N)" for each process connected to MySQL on port $1, except mysqld $2 itself
+db_clients() {
+  lsof -nP -iTCP:"$1" -sTCP:ESTABLISHED -Fpc 2>/dev/null |
+    awk -v me="$2" '/^p/{p=substr($0,2)} /^c/{if (p!=me) print substr($0,2) " (pid " p ")"}' | sort -u
+}
+
+# Stop the DBngin MySQL whose datadir is on $DB_DS, and remember how to start it again
+# (RESTART_JOB / RESTART_PLIST stay empty when it wasn't running).
+db_stop() {
+  local pid job clients busy
+  RESTART_JOB=""; RESTART_PLIST=""
+  pid=$(db_pid)
+  if [ -z "$pid" ]; then
+    say "MySQL isn't running on $DB_DS (it stays stopped)"
+    return 0
+  fi
+  DB_PORT=$(db_arg "$pid" port); DB_PORT=${DB_PORT:-3306}
+  DB_ERRLOG=$(db_arg "$pid" log-error)
+  job=$(dbngin_job_for "$pid") ||
+    die "mysqld $pid on $(db_mnt) isn't a DBngin server, so I can't restart it. Stop it yourself and retry."
+  RESTART_PLIST=$(launchctl print "$job" 2>/dev/null | awk -F' = ' '/^\tpath = /{print $2; exit}')
+  [ -n "$RESTART_PLIST" ] && [ -f "$RESTART_PLIST" ] ||
+    die "can't find the launchd plist of $job, so I couldn't restart it. Stop the server in DBngin and retry."
+
+  clients=$(db_clients "$DB_PORT" "$pid")
+  busy=$(echo "$clients" | grep -E "$DB_TOOLS" || true)
+  if [ -n "$busy" ] && [ "$FORCE" != 1 ]; then
+    warn "these are connected to MySQL on port $DB_PORT (an import? an open mysql session?):"
+    echo "$busy" | sed 's/^/    /' >&2
+    die "stopping MySQL would kill them. Let them finish or close them, or rerun with --force"
+  fi
+  if [ -n "$clients" ]; then
+    say "these will be disconnected:"; echo "$clients" | sed 's/^/    /'
+  fi
+
+  say "stopping DBngin MySQL (port $DB_PORT, pid $pid)"
+  trap 'warn "interrupted: MySQL is stopped. Start the MySQL server in DBngin."; exit 130' INT TERM
+  launchctl bootout "$job" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+  wait_dead "$pid" || die "mysqld $pid is still running after ${STOP_TIMEOUT}s; nothing was changed"
+  say "  stopped cleanly"
+  RESTART_JOB=$job
+}
+
+db_start() {
+  [ -n "$RESTART_JOB" ] || return 0
+  local t=0
+  say "starting DBngin MySQL again"
+  # same launchd job + plist DBngin's Start uses (RunAtLoad + KeepAlive), in your GUI session
+  if ! launchctl bootstrap "${RESTART_JOB%/*}" "$RESTART_PLIST" 2>/dev/null; then
+    launchctl kickstart "$RESTART_JOB" 2>/dev/null ||
+      { warn "couldn't start it: start the MySQL server in DBngin"; return 1; }
+  fi
+  until nc -z 127.0.0.1 "$DB_PORT" >/dev/null 2>&1; do
+    if [ "$t" -ge "$START_TIMEOUT" ]; then
+      warn "MySQL hasn't opened port $DB_PORT after ${START_TIMEOUT}s; see ${DB_ERRLOG:-its error log}"
+      return 1
+    fi
+    [ "$t" -gt 0 ] && [ $((t % 15)) -eq 0 ] && say "  waiting for MySQL to accept connections…"
+    sleep 1; t=$((t + 1))
+  done
+  trap - INT TERM
+  say "  MySQL is up on port $DB_PORT (pid $(db_pid))"
+}
+
+cmd_snapshot() {
+  db_ready
+  local name=${NAME:-$(date +%Y-%m-%d-%H%M%S)} out rc=0
+  valid_name "$name"
+  zfs list -H -t snapshot "$DB_DS@$name" >/dev/null 2>&1 &&
+    die "a snapshot named '$name' already exists (mako snapshots)"
+  db_stop
+  sync
+  out=$(zfs snapshot "$DB_DS@$name" 2>&1) || rc=1
+  db_start
+  [ "$rc" = 0 ] || die "snapshot failed: $out"
+  say "snapshot '$name' taken. To go back to it: mako rollback $name"
+}
+
+cmd_rollback() {
+  db_ready
+  local snaps target newer flag="" out rc=0 answer
+  snaps=$(db_snapshots)
+  [ -n "$snaps" ] || die "no snapshots yet (take one with: mako snapshot NAME)"
+  target=${NAME:-$(echo "$snaps" | tail -1)}
+  echo "$snaps" | grep -qxF -- "$target" ||
+    die "no snapshot named '$target'. You have: $(echo $snaps)"
+  newer=$(echo "$snaps" | awk -v t="$target" 'f{print} $0==t{f=1}')
+  if [ -n "$newer" ]; then
+    # zfs can only roll back to the newest snapshot; going further back destroys the newer ones
+    warn "'$target' isn't the newest snapshot. Rolling back to it also DELETES these:"
+    echo "$newer" | sed 's/^/    /' >&2
+    [ -t 0 ] || die "refusing without a terminal to confirm. Delete them first (mako snapshot-delete NAME)."
+    printf 'mako: delete them and roll back? [y/N] ' >&2
+    read -r answer
+    case "$answer" in y|Y|yes|YES) flag="-r" ;; *) die "cancelled, nothing changed" ;; esac
+  fi
+  say "rolling back to '$target' (taken $(zfs get -H -o value creation "$DB_DS@$target"))."
+  say "everything written to this MySQL server since then is discarded"
+  db_stop
+  out=$(zfs rollback $flag "$DB_DS@$target" 2>&1) || rc=1
+  db_start
+  [ "$rc" = 0 ] || die "rollback failed (the data is unchanged): $out"
+  say "rolled back to '$target'. Not included: other MySQL servers (:3306), Redis, files."
+}
+
+cmd_snapshots() {
+  db_ready
+  local list
+  list=$(zfs list -H -t snapshot -o name,used,creation -s creation "$DB_DS" 2>/dev/null)
+  [ -n "$list" ] || { say "no snapshots yet (take one with: mako snapshot NAME)"; return 0; }
+  say "snapshots of the MySQL server on $DB_DS (oldest first):"
+  printf '    %-28s %-8s %s\n' NAME HOLDS TAKEN
+  echo "$list" | awk -F'\t' '{sub(/.*@/, "", $1); printf "    %-28s %-8s %s\n", $1, $2, $3}'
+  say "HOLDS = disk space only that snapshot keeps (it grows as the live data changes)"
+}
+
+cmd_snapshot_delete() {
+  db_ready
+  [ -n "$NAME" ] || die "usage: mako snapshot-delete NAME (see: mako snapshots)"
+  valid_name "$NAME"
+  local used
+  used=$(zfs get -H -o value used "$DB_DS@$NAME" 2>/dev/null) || die "no snapshot named '$NAME' (mako snapshots)"
+  zfs destroy "$DB_DS@$NAME" || die "couldn't delete '$NAME'"
+  say "deleted snapshot '$NAME' (freed $used)"
+}
+
+usage() { awk 'NR==1{next} /^#/{sub(/^# ?/, ""); print; next} {exit}' "$0"; }
 
 CMD=${1:-status}; [ $# -gt 0 ] && shift
-FORCE=0
+FORCE=0; NAME=""
 for a in "$@"; do
-  case "$a" in --force|-f) FORCE=1 ;; *) die "unknown option: $a (see: mako help)" ;; esac
+  case "$a" in
+    --force|-f) FORCE=1 ;;
+    -*) die "unknown option: $a (see: mako help)" ;;
+    *) case "$CMD" in snapshot|rollback|snapshot-delete) ;; *) die "unexpected argument: $a (see: mako help)" ;; esac
+       [ -z "$NAME" ] || die "one snapshot name only (got '$NAME' and '$a')"
+       NAME=$a ;;
+  esac
 done
 FORCE_FLAG=""; [ "$FORCE" = 1 ] && FORCE_FLAG="-f"
 CONSOLE_UID=${SUDO_UID:-$(stat -f %u /dev/console)}
 
+# The snapshot commands run as you (ZFS rights are delegated to you, and DBngin's MySQL
+# lives in your GUI session), so `sudo mako snapshot` just drops back to your account.
 case "$CMD" in
-  status)    cmd_status ;;
-  attach)    cmd_attach ;;
-  detach)    cmd_detach ;;
-  auto)      cmd_auto ;;
-  install)   cmd_install ;;
-  uninstall) cmd_uninstall ;;
-  help|-h|--help) usage ;;
+  snapshot|rollback|snapshots|snapshot-delete)
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+      exec sudo -u "$SUDO_USER" "$0" "$CMD" ${NAME:+"$NAME"} ${FORCE_FLAG:+--force}
+    fi ;;
+esac
+
+case "$CMD" in
+  status)          cmd_status ;;
+  attach)          cmd_attach ;;
+  detach)          cmd_detach ;;
+  auto)            cmd_auto ;;
+  install)         cmd_install ;;
+  uninstall)       cmd_uninstall ;;
+  snapshot)        cmd_snapshot ;;
+  rollback)        cmd_rollback ;;
+  snapshots)       cmd_snapshots ;;
+  snapshot-delete) cmd_snapshot_delete ;;
+  help|-h|--help)  usage ;;
   *) usage; exit 2 ;;
 esac
