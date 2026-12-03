@@ -20,3 +20,6 @@
 
 # Claude Code settings: kept locally only (stowed into ~/.claude), never tracked
 /claude/
+
+# machine-local zsh settings (private values), see ohmyzsh/.oh-my-zsh/custom/local.zsh.example
+/ohmyzsh/.oh-my-zsh/custom/local.zsh

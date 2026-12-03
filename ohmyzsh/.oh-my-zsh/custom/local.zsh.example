@@ -1,0 +1,12 @@
+# Copy to local.zsh (gitignored) in this directory and fill in, then link it into
+# ~/.oh-my-zsh/custom/ like the other files (stow does this). oh-my-zsh loads every
+# $ZSH_CUSTOM/*.zsh file, so the values are set in each new shell.
+
+# Kubernetes details for the Horizon pod helpers (gosailstagehorizon, gosailprodhorizon)
+export K8S_STAGING_NAMESPACE=""
+export K8S_PRODUCTION_NAMESPACE=""
+# kubectl label selector that matches the Horizon pods, e.g. "app.kubernetes.io/name=myapp-horizon"
+export K8S_HORIZON_SELECTOR=""
+
+# herdr worktree directory (read by ~/.config/herdr/config.toml), e.g. "$HOME/dev/myapp-worktrees"
+export HERDR_WORKTREE_PATH=""
