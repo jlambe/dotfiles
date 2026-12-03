@@ -9,6 +9,9 @@
 ;;; Code:
 
 ;; Global keybindings
+;; Additional binding to open commands list besides default M-x
+(keymap-global-set "M-," 'execute-extended-command)
+
 ;; Scratch'n draft
 (keymap-global-set "C-c d" 'scratch-buffer)
 
